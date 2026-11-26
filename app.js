@@ -477,6 +477,7 @@ async function loadFiles(files) {
       if (!good.length) { if (!d?.candidates) alert(`${f.name} is not a walk list file.`); continue; }
       for (const x of good) { packs[x.title] = mergePack(packs[x.title], x); added.push(x.title); }
       await db.putMany('packs', good.map((x) => [x.title, packs[x.title]]));
+      keepStorage();
     } catch (err) { alert(`Loaded ${f.name}, but this device would not save it, so it will be gone after you close the app. (${err.message})`); }
   }
   const parts = [];
@@ -604,9 +605,16 @@ addEventListener('drop', (e) => {
 
 // ---------- start ----------
 
+// Phones may clear a site's saved data when space runs low or the site goes unused for a while
+// (Safari does it after about a week in the browser). Ask the browser to keep ours.
+function keepStorage() {
+  try { navigator.storage?.persist?.().catch(() => {}); } catch {}
+}
+
 (async () => {
   [packs, results, cands] = await Promise.all([db.getAll('packs'), db.getAll('results'), db.getAll('cands')]);
   addEventListener('hashchange', render);
   render();
+  if (Object.keys(packs).length) keepStorage();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 })();
