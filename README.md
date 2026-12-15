@@ -7,6 +7,7 @@ A phone app for door-to-door canvassing that works with paper too.
 - **Scan filled-in sheets** with the phone camera. The app straightens the photo, reads the page code and the checked boxes, and shows a review screen before saving.
 - **Candidates**: add the name and photo of the candidate we support in each Congressional, Oregon House and Oregon Senate district (Lists & export, then Edit candidates, or tap a district on a precinct). They show on precincts, turfs, doors, the district filter and printed sheets. Photos are stored on the phone only, never in this repository. Share sends them to volunteers, and shared turfs carry them too.
 - **HQ** (on a computer): progress by district and precinct, send a precinct or a whole district to a volunteer as one file (with its candidates), and drop in the results spreadsheets volunteers send back.
+- **Build lists** from any voter spreadsheet (CSV or tab-separated .txt), right in the browser: match the columns, pick who gets a knock (for example by party), and the app groups voters into households, orders the streets, cuts turfs and adds Google Maps legs. The file never leaves the computer. `practice-voters.csv` is a made-up file for training.
 - **Export** all results as a CSV spreadsheet.
 
 Everything is stored on the phone (IndexedDB). Nothing is sent to a server. It keeps working without signal once it has been opened once.
@@ -38,6 +39,7 @@ The camera and offline mode need HTTPS when it is not on localhost.
 - `layout.js` page geometry shared by printing and scanning (change both together)
 - `sheet.js` printable sheets
 - `scan.js` reads a photo of a sheet
+- `build.js` builds walk lists from a voter spreadsheet
 - `app.js` screens
 - `db.js` on-device storage
 - `jsQR.js`, `qrcode.js`: jsQR (Apache-2.0) and qrcode-generator (MIT)

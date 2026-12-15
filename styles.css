@@ -201,3 +201,19 @@ body.hq #app { max-width: 1200px; }
 .hqcand { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); }
 .face.xs { width: 28px; height: 28px; font-size: 11px; }
 .btn.sm { min-height: 34px; padding: 0 12px; font-size: 14px; border-radius: 9px; }
+
+/* Build lists from a voter file */
+.bmap { width: 100%; border-collapse: collapse; font-size: 14px; }
+.bmap th { text-align: left; font-weight: 600; padding: 6px 10px 6px 0; width: 38%; }
+.bmap td { padding: 4px 6px; border-top: 1px solid var(--rule); } .bmap th { border-top: 1px solid var(--rule); }
+.bmap select { width: 100%; min-width: 180px; height: 38px; border-radius: 8px; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); font: inherit; padding: 0 8px; }
+.bmap .samp { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: Consolas, monospace; font-size: 13px; }
+.bmap tr.dim { opacity: .45; }
+select.field { appearance: auto; }
+.bcols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px 20px; margin-top: 10px; }
+.bcols > div { display: flex; flex-direction: column; }
+.check.sm { min-height: 34px; margin-top: 0; font-size: 15px; } .check.sm input { width: 18px; height: 18px; }
+.bgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 18px; }
+.bgrid label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 14px; }
+.bgrid .field { font-weight: 400; }
+.bgrid small { font-weight: 400; }

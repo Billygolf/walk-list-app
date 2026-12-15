@@ -2,6 +2,7 @@ import { RESULTS, nice as tc } from './layout.js';
 import { sheetHtml } from './sheet.js';
 import { readSheet } from './scan.js';
 import * as db from './db.js';
+import { fileText, parseTable, FIELDS, guessMap, valueCounts, buildPacks, gzipPacks } from './build.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -123,7 +124,7 @@ function home() {
   const titles = Object.keys(packs).sort(natural);
   const f = filter.trim().toLowerCase();
   let body;
-  if (!titles.length) body = `<div class="empty"><p>No walk lists loaded yet.</p><a class="btn" href="#/load">Load walk lists</a></div>`;
+  if (!titles.length) body = `<div class="empty"><p>No walk lists loaded yet.</p><a class="btn" href="#/load">Load walk lists</a><p class="muted">Or <a href="#/build">build lists from a voter spreadsheet</a>.</p></div>`;
   else if (DIST_RE.test(f)) {
     const [, k, num] = DIST_RE.exec(f);
     const hits = titles.filter((p) => packs[p][k] === +num);
@@ -233,6 +234,8 @@ function loadView() {
   return `<header class="top"><nav class="bar-nav"><a href="#/" class="back">${ICON.back}Turfs</a></nav><h1 class="h-sm">Lists &amp; export</h1></header>
     <section class="card"><div class="card-title">Load walk lists</div><p class="sub">Pick one or more list files, for example “Precinct 303.02.json” or “All precincts.json.gz”.</p>
     <label class="btn">Choose list files<input id="packs" type="file" multiple hidden></label></section>
+    <section class="card"><div class="card-title">Build lists from a voter file</div><p class="sub">Have a voter spreadsheet? Turn it into walk lists, with turfs and Google Maps legs. Best on a computer.</p>
+    <a class="btn tonal" href="#/build">Build lists</a></section>
     <section class="card"><div class="card-title">HQ</div><p class="sub">Running things from a computer? See progress by district and precinct, send precincts to volunteers, and load their results.</p>
     <a class="btn tonal" href="#/hq">Open HQ</a></section>
     <section class="card"><div class="card-title">Candidates</div><p class="sub">${Object.keys(cands).length ? `${Object.keys(cands).length} of ${allDistricts().length} districts have a candidate.` : 'Add the name and photo of the candidate we support in each district.'} They show on precincts, turfs, doors and printed sheets.</p>
@@ -328,7 +331,8 @@ function hqView() {
   return `${note}<header class="top"><nav class="bar-nav"><a href="#/" class="back">${ICON.back}Turfs</a></nav>
     <h1 class="h-sm">HQ</h1><div class="sub">Progress across every precinct on this computer. Send precincts out as files, and load the results spreadsheets volunteers send back.</div></header>
     <label class="drop" id="drop"><input id="hqfiles" type="file" multiple hidden>
-      <b>Drop files here, or click to choose</b><span>Walk list files, candidate files, and volunteers’ results spreadsheets (.csv). Newer results win.</span></label>
+      <b>Drop files here, or click to choose</b><span>Walk list files, candidate files, and volunteers’ results spreadsheets (.csv). Newer results win.
+      A voter spreadsheet opens <a href="#/build">Build lists</a>.</span></label>
     <div class="tiles"><div><b>${titles.length}</b><span>Precincts</span></div><div><b>${total.doors}</b><span>Doors</span></div>
       <div><b>${total.done}</b><span>Doors done · ${pct(total.done, total.doors)}%</span></div><div><b>${total.talked}</b><span>Talked</span></div><div><b>${total.voted}</b><span>Voted</span></div></div>
     ${hasDist ? `<section class="card hqcard"><div class="hqhead"><div class="card-title">By district</div>
@@ -338,22 +342,111 @@ function hqView() {
       ${hqDist ? '<button class="link" data-hqdist="">Show all</button>' : ''}</div>
       ${titles.length ? `<div class="tablewrap"><table class="hqt"><thead><tr><th>Precinct</th><th>Districts</th><th class="num-c">Turfs</th>${statHead}<th></th></tr></thead><tbody>${packRows}</tbody></table></div>`
         : '<p class="muted">No walk lists yet. Drop list files above.</p>'}</section>
-    <div class="row2"><button class="btn" id="export" ${Object.keys(results).length ? '' : 'disabled'}>Download all results</button><a class="btn tonal" href="#/c">Edit candidates</a></div>`;
+    <div class="row2"><button class="btn" id="export" ${Object.keys(results).length ? '' : 'disabled'}>Download all results</button><a class="btn tonal" href="#/c">Edit candidates</a></div>
+    <div class="row2"><a class="btn tonal" href="#/build">Build lists from a voter file</a></div>`;
 }
+
+// ---------- Build lists: turn a voter spreadsheet into walk lists, on this device ----------
+let bld = null;
+const BLD_DEFAULT = { turf: 30, stops: 10, travel: 'auto', order: 'street', prefix: 'Precinct ', state: 'OR', single: '' };
+function startBuild(name, text) {
+  const t = parseTable(text);
+  if (!t.head.length || !t.rows.length) { alert(`${name} has no rows to build from.`); return false; }
+  const { map, der } = guessMap(t.head);
+  bld = { ...BLD_DEFAULT, ...(bld ? { turf: bld.turf, stops: bld.stops, travel: bld.travel, prefix: bld.prefix, state: bld.state } : {}),
+    name, head: t.head, rows: t.rows, der, map, filterCol: map.label || '', include: new Set(), exclude: new Set(), result: null };
+  if (map.lat && map.lon) bld.order = 'near';
+  return true;
+}
+const colLabel = (id) => (id?.startsWith('d:') ? bld.der.find((d) => d.id === id)?.label : bld.head[+id]) || '';
+function sampleOf(id) {
+  if (!id) return '';
+  if (id.startsWith('d:')) { const d = bld.der.find((x) => x.id === id); const r = bld.rows.find((r) => d.parts.some((i) => r[i])); return r ? d.parts.map((i) => r[i]).filter(Boolean).join(d.sep || ' ') : ''; }
+  const r = bld.rows.find((r) => (r[+id] || '').trim()); return r ? r[+id] : '';
+}
+function colOptions(cur) {
+  return `<option value="">(none)</option>${bld.der.map((d) => `<option value="${d.id}" ${d.id === cur ? 'selected' : ''}>${esc(d.label)}</option>`).join('')}
+    ${bld.head.map((h, i) => `<option value="${i}" ${String(i) === cur ? 'selected' : ''}>${esc(h || `Column ${i + 1}`)}</option>`).join('')}`;
+}
+
+function buildView() {
+  const head = `<header class="top"><nav class="bar-nav"><a href="${esc(prevHash.startsWith('#/build') ? '#/hq' : prevHash)}" class="back">${ICON.back}Back</a>
+    ${bld?.rows ? '<button class="link" id="b-reset">Start over</button>' : ''}</nav>
+    <h1 class="h-sm">Build walk lists</h1><div class="sub">Turn a voter spreadsheet into walk lists: households in walking order, turfs, and Google Maps legs. The file is read on this device only. Nothing is uploaded.</div></header>`;
+  if (bld?.busy) return `${head}<div class="card"><div class="card-title">${esc(bld.busy)}</div><p class="sub">Large files can take a minute.</p></div>`;
+  if (!bld?.rows) return `${head}<label class="drop" id="drop"><input id="buildfile" type="file" accept=".csv,.txt,.tsv,.gz,text/csv,text/plain" hidden>
+      <b>Drop your voter file here, or click to choose</b><span>A spreadsheet saved as CSV, or a tab-separated .txt file, with one row per voter.</span></label>
+    <section class="card"><div class="card-title">New to this?</div><p class="sub">Practice with a made-up file of 300 voters in 3 precincts. Nothing real, so you can try every step.</p>
+    <button class="btn tonal" id="b-practice">Try it with practice voters</button></section>`;
+  const m = bld.map;
+  const fieldRows = FIELDS.map((f) => {
+    const hide = (f.k === 'addr' && m.house && m.street) || ((f.k === 'house' || f.k === 'street') && m.addr && !(m.house && m.street));
+    return `<tr class="${hide ? 'dim' : ''}"><th>${esc(f.label)}</th><td><select class="bsel" data-field="${f.k}">${colOptions(m[f.k])}</select></td>
+      <td class="muted samp">${esc(sampleOf(m[f.k]))}</td></tr>`;
+  }).join('');
+  const needAddr = !(m.house && m.street) && !m.addr;
+  let who = '';
+  if (bld.filterCol) {
+    const { list, more } = valueCounts(bld.rows, bld.filterCol, bld.der);
+    const box = (set, kind) => list.map(([v, n]) => `<label class="check sm"><input type="checkbox" data-${kind}="${esc(v)}" ${set.has(v) ? 'checked' : ''}> ${esc(v)} <small class="muted">${n.toLocaleString()}</small></label>`).join('');
+    who = more > 40 ? `<p class="warnt">That column has ${(list.length + more).toLocaleString()} different values. Pick a column like party.</p>`
+      : `<div class="bcols"><div><b>Knock if anyone in the household is</b><small class="muted">Nothing checked means everyone.</small>${box(bld.include, 'inc')}</div>
+        <div><b>Skip the household if anyone is</b><small class="muted">Optional.</small>${box(bld.exclude, 'exc')}</div></div>`;
+  }
+  const hasLL = m.lat && m.lon;
+  const r = bld.result;
+  let res = '';
+  if (r) {
+    const st = r.stats, turfs = r.packs.reduce((a, p) => a + p.turfs.length, 0), clash = r.packs.filter((p) => packs[p.title]).length;
+    res = `<section class="card" id="bres"><div class="card-title">${r.packs.length ? 'Ready' : 'Nothing to build'}</div>
+      <div class="tiles"><div><b>${r.packs.length.toLocaleString()}</b><span>Lists</span></div><div><b>${turfs.toLocaleString()}</b><span>Turfs</span></div>
+      <div><b>${st.doors.toLocaleString()}</b><span>Doors to knock</span></div><div><b>${st.skipped.toLocaleString()}</b><span>Households left off</span></div></div>
+      <p class="sub">${st.voters.toLocaleString()} voters in ${st.households.toLocaleString()} households.${st.noAddr ? ` ${st.noAddr.toLocaleString()} rows had no street and were left out.` : ''}</p>
+      ${r.packs.length ? `<div class="tablewrap"><table class="hqt"><thead><tr><th>List</th><th class="num-c">Turfs</th><th class="num-c">Doors</th><th>Travel</th><th>Area</th><th>Districts</th><th>First turf</th></tr></thead><tbody>
+      ${r.packs.slice(0, 60).map((p) => `<tr><td>${esc(p.title)}${packs[p.title] ? ' <small class="warnt">replaces</small>' : ''}</td><td class="num-c">${p.turfs.length}</td><td class="num-c">${p.turfs.reduce((a, t) => a + t.rows.length, 0)}</td>
+        <td>${p.mode === 'walking' ? 'Walking' : 'Driving'}</td><td class="muted">${esc(p.area)}</td><td class="muted">${districts(p)}</td><td class="muted">${esc(tc(p.turfs[0].name))}</td></tr>`).join('')}
+      </tbody></table></div>${r.packs.length > 60 ? `<p class="muted">…and ${r.packs.length - 60} more.</p>` : ''}
+      ${clash ? `<p class="warnt">${clash} of these ${clash === 1 ? 'is' : 'are'} already on this device. Saving replaces ${clash === 1 ? 'it' : 'them'}. Results already recorded stay saved, but door numbers can change.</p>` : ''}
+      <div class="row2">${r.saved ? '<a class="btn" href="#/hq">Open HQ</a><a class="btn tonal" href="#/">Open My turfs</a>' : '<button class="btn" id="b-save">Save to this device</button>'}
+      <button class="btn tonal" id="b-download">Download list file</button></div>` : '<p class="sub">No households matched. Check the columns and who gets a knock.</p>'}</section>`;
+  }
+  return `${head}
+    <section class="card"><div class="card-title">1. Your file</div><p class="sub"><b>${esc(bld.name)}</b> · ${bld.rows.length.toLocaleString()} voters · ${bld.head.length} columns</p></section>
+    <section class="card"><div class="card-title">2. Match the columns</div><p class="sub">We guessed from the column names. Fix any that are wrong. You need a street (or a full address). Everything else is optional.</p>
+      <div class="tablewrap"><table class="bmap"><tbody>${fieldRows}</tbody></table></div>
+      ${needAddr ? '<p class="warnt">Pick a House number and Street, or a Full address.</p>' : ''}</section>
+    <section class="card"><div class="card-title">3. Who gets a knock</div><p class="sub">Doors are households: everyone at one address and unit. Choose a column to target by, usually party.</p>
+      <label class="label" for="b-filtercol">Target by</label><select id="b-filtercol" class="field">${colOptions(bld.filterCol).replace('(none)', 'Everyone (no targeting)')}</select>${who}</section>
+    <section class="card"><div class="card-title">4. Turfs and maps</div>
+      <div class="bgrid">
+      ${m.group ? `<label>Name each list<input id="b-prefix" class="field" value="${esc(bld.prefix)}"><small class="muted">Put before each precinct, e.g. “${esc(bld.prefix)}${esc(clean1(sampleOf(m.group)))}”</small></label>`
+        : `<label>List name<input id="b-single" class="field" value="${esc(bld.single)}" placeholder="${esc(bld.name.replace(/\.[^.]+$/, ''))}"><small class="muted">No precinct column, so everything goes in one list.</small></label>`}
+      <label>Doors per turf<input id="b-turf" class="field" type="number" min="5" max="120" value="${bld.turf}"><small class="muted">30 is about 2 hours on foot.</small></label>
+      <label>Doors per Google Map<select id="b-stops" class="field">${[5, 10].map((n) => `<option ${n === bld.stops ? 'selected' : ''}>${n}</option>`).join('')}</select><small class="muted">Each map opens in Google Maps with this many stops.</small></label>
+      <label>Travel<select id="b-travel" class="field">${[['auto', 'Pick for me (rural lists drive)'], ['walking', 'Walking'], ['driving', 'Driving']].map(([v, l]) => `<option value="${v}" ${v === bld.travel ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Street order<select id="b-order" class="field"><option value="street" ${bld.order === 'street' ? 'selected' : ''}>By street name</option>
+        <option value="near" ${bld.order === 'near' ? 'selected' : ''} ${hasLL ? '' : 'disabled'}>Nearest street next${hasLL ? '' : ' (needs latitude and longitude)'}</option></select></label>
+      <label>State<input id="b-state" class="field" maxlength="2" value="${esc(bld.state)}"><small class="muted">Added to addresses for Google Maps.</small></label>
+      </div>
+      <button class="btn wide" id="b-build" ${needAddr ? 'disabled' : ''}>Build lists</button></section>
+    ${res}`;
+}
+const clean1 = (s) => String(s || '').trim();
 
 const notFound = () => `<header class="top"><a href="#/" class="back">${ICON.back}Turfs</a><h1 class="h-sm">Not found</h1><p class="sub">That turf isn’t loaded on this phone.</p></header>`;
 
 // ---------- routing ----------
 
 function render() {
+  const moved = location.hash !== curHash;
   if (location.hash !== curHash) { prevHash = curHash || '#/'; curHash = location.hash; if (!/^#\/c\//.test(curHash)) draft = null; }
   const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
   const [v, a, b, c] = parts;
   document.body.classList.toggle('printing', v === 'p');
   $('#app').innerHTML = v === 'k' ? packView(a) : v === 't' ? turfView(a, b) : v === 'd' ? doorView(a, b, c) : v === 'p' ? printView(a, b)
-    : v === 'scan' ? scanView() : v === 'load' ? loadView() : v === 'hq' ? hqView() : v === 'c' ? (a ? candEdit(a, b) : candsView()) : home();
-  if (v !== 'scan' && v !== 'p') window.scrollTo(0, 0);
-  document.body.classList.toggle('hq', v === 'hq');
+    : v === 'scan' ? scanView() : v === 'load' ? loadView() : v === 'hq' ? hqView() : v === 'build' ? buildView() : v === 'c' ? (a ? candEdit(a, b) : candsView()) : home();
+  if (v !== 'scan' && v !== 'p' && (v !== 'build' || moved)) window.scrollTo(0, 0);
+  document.body.classList.toggle('hq', v === 'hq' || v === 'build');
   if (v === 't') document.querySelector('.door.cur')?.scrollIntoView({ block: 'center' });
 }
 
@@ -410,6 +503,34 @@ document.addEventListener('click', async (e) => {
     packFile(ts, `${k.toUpperCase()} ${n}.json`, `Walk lists for ${DIST_NAME[k]} ${n} (${ts.length} precincts)`);
   }
   else if (el.id === 'export') exportCsv();
+  else if (el.id === 'b-reset') { bld = null; render(); }
+  else if (el.id === 'b-practice') {
+    try {
+      const r = await fetch('practice-voters.csv');
+      if (!r.ok) throw new Error(`${r.status}`);
+      if (startBuild('Practice voters.csv', await r.text())) render();
+    } catch (err) { alert(`Could not open the practice file (${err.message}). Check your connection and try again.`); }
+  } else if (el.id === 'b-build') {
+    bld.busy = 'Building lists…'; render();
+    await new Promise((r) => setTimeout(r, 30));
+    try {
+      bld.result = buildPacks(bld.rows, { map: bld.map, der: bld.der, filterCol: bld.filterCol, include: bld.filterCol ? bld.include : new Set(),
+        exclude: bld.filterCol ? bld.exclude : new Set(), turf: Math.max(5, Math.min(120, +bld.turf || 30)), stops: +bld.stops || 10, travel: bld.travel,
+        order: bld.map.lat && bld.map.lon ? bld.order : 'street', prefix: bld.prefix, state: bld.state.trim().toUpperCase(),
+        single: bld.map.group ? '' : (bld.single.trim() || bld.name.replace(/\.[^.]+$/, '')) });
+    } catch (err) { alert(`Could not build lists: ${err.message}`); }
+    bld.busy = ''; render();
+    document.getElementById('bres')?.scrollIntoView({ behavior: 'smooth' });
+  } else if (el.id === 'b-save') {
+    const ps = bld.result.packs;
+    try { await db.putMany('packs', ps.map((x) => [x.title, x])); } catch (err) { alert(`This device would not save the lists (${err.message}).`); return; }
+    for (const x of ps) packs[x.title] = x;
+    bld.result.saved = true; render();
+  } else if (el.id === 'b-download') {
+    const ps = bld.result.packs, a = document.createElement('a');
+    a.href = URL.createObjectURL(await gzipPacks(ps));
+    a.download = ps.length === 1 ? `${ps[0].title}.json.gz` : 'All precincts.json.gz'; a.click();
+  }
   else if (el.dataset.share) shareTurf(location.hash.replace(/^#\//, '').split('/').map(decodeURIComponent)[1], el.dataset.share);
   else if (el.dataset.del) {
     if (!confirm(`Remove ${el.dataset.del} from this phone? Its results stay saved.`)) return;
@@ -440,6 +561,22 @@ document.addEventListener('change', async (e) => {
     $('#candnophoto').hidden = false;
     return;
   }
+  if (inp.id === 'buildfile') {
+    const f = inp.files[0]; inp.value = '';
+    if (f) await openVoterFile(f);
+    return;
+  }
+  if (bld && inp.closest?.('.bmap') && inp.dataset.field) { bld.map[inp.dataset.field] = inp.value || undefined; bld.result = null; render(); return; }
+  if (bld && (inp.dataset.inc !== undefined || inp.dataset.exc !== undefined)) {
+    const set = inp.dataset.inc !== undefined ? bld.include : bld.exclude, v = inp.dataset.inc ?? inp.dataset.exc;
+    if (inp.checked) set.add(v); else set.delete(v);
+    bld.result = null; render(); return;
+  }
+  if (bld && /^b-/.test(inp.id)) {
+    const k = { 'b-filtercol': 'filterCol', 'b-prefix': 'prefix', 'b-single': 'single', 'b-turf': 'turf', 'b-stops': 'stops', 'b-travel': 'travel', 'b-order': 'order', 'b-state': 'state' }[inp.id];
+    if (k) { bld[k] = inp.value; if (k === 'filterCol') { bld.include.clear(); bld.exclude.clear(); } bld.result = null; render(); }
+    return;
+  }
   if (inp.id === 'packs' || inp.id === 'resfiles' || inp.id === 'hqfiles') {
     const files = [...inp.files];
     inp.value = '';
@@ -464,7 +601,8 @@ async function loadFiles(files) {
   for (const f of files) {
     let text;
     try { text = await readText(f); } catch (err) { alert(`Could not open ${f.name}: ${err.message}`); continue; }
-    if (!/^\s*[{[]/.test(text)) {   // a results spreadsheet
+    if (!/^\s*[{[]/.test(text)) {   // a results spreadsheet, or a voter file to build lists from
+      if (!isResultsCsv(text)) { await openVoterFile(f); return; }
       try { resIn += await importCsv(text); } catch (err) { alert(`Could not read ${f.name}: ${err.message}`); }
       continue;
     }
@@ -566,6 +704,19 @@ async function importCsv(text) {
   }
   if (put.length) await db.putMany('results', put);
   return put.length;
+}
+
+// A results spreadsheet from this app starts with List, Turf, Door. Anything else is treated as a voter file.
+const isResultsCsv = (text) => /^\uFEFF?"?List"?,"?Turf"?,"?Door"?/.test(text);
+async function openVoterFile(f) {
+  bld = { ...(bld || {}), rows: null, busy: `Reading ${f.name}…` };
+  if (location.hash !== '#/build') location.hash = '#/build'; else render();
+  await new Promise((r) => setTimeout(r, 30));
+  try {
+    // re-read with the voter-file reader, which also handles Windows-1252 text
+    if (!startBuild(f.name, await fileText(f))) bld = null;
+  } catch (err) { alert(`Could not read ${f.name}: ${err.message}`); bld = null; }
+  render();
 }
 
 // Reads a list file, unpacking it first if it is gzip-compressed (.json.gz).
